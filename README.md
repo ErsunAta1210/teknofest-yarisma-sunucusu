@@ -25,3 +25,10 @@ sadece zaten yayınladığı topic'lere abone olur.
 
 Uçtan uca test edildi: gerçek SITL dalışı, gerçek QR okuma, mock sunucuya başarılı
 teslim — iki ayrı dalışta da doğrulandı.
+
+## İlgili depolar
+
+- [`HURTURK-YKI-ARAYUZ`](https://github.com/ErsunAta1210/HURTURK-YKI-ARAYUZ) — web yer kontrol istasyonu
+- [`kamikaze_dive`](https://github.com/ErsunAta1210/kamikaze_dive) — dalış/QR tespit ROS2 düğümleri
+
+Üçü de bağımsız repo, kod seviyesinde gömülü değiller.
