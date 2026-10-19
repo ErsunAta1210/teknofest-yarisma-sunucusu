@@ -16,6 +16,13 @@ Kullanım:
 --kadi/--sifre    sunucuya giriş bilgisi (doküman madde 5). Verilmezse mock sunucunun
                   kuralı kullanılır: takim<N> / sifre<N>. Gerçek yarışmada hakemlerin
                   verdiği bilgilerle değiştirilmeli.
+--sadece-gonder   SITL'de RAKİP uçakları taklit eden göndericiler için: sadece POST atar,
+                  sunucu cevabını (rakip listesi, HSS) ROS'a/arayüze yayınlamaz. Yarışmada
+                  tek gönderici bizimki olduğu için o bu bayraksız çalışır.
+
+ROS ÇIKTILARI (--sadece-gonder YOKKEN):
+  /sunucu/konum_bilgileri   ham rakip listesi (sunucu_rakip_koprusu okur)
+  /sunucu/hss               ham HSS cevabı, latched, sadece değişince (--hss-hz ile yoklanır)
 
 RAKİP KONUMLARININ ARAYÜZE TAŞINMASI: sunucu cevabındaki konumBilgileri (rakiplerin
 konumu) burada sadece okunup haritaya TAŞINIYOR - server.js'in AYRICA kendi başına
@@ -51,7 +58,8 @@ import urllib.request
 
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import (qos_profile_sensor_data, QoSProfile, ReliabilityPolicy,
+                       DurabilityPolicy, HistoryPolicy)
 from sensor_msgs.msg import NavSatFix, BatteryState
 from std_msgs.msg import Float64, String
 from mavros_msgs.msg import NavControllerOutput, VfrHud, State
@@ -99,6 +107,14 @@ class HakemOturumu:
         self.takim = json.loads(metin).get('takim_numarasi')
         return self.takim
 
+    def _get_istek(self, yol, zaman_asimi):
+        istek = urllib.request.Request(self.taban + yol, method='GET')
+        try:
+            with self._acici.open(istek, timeout=zaman_asimi) as cevap:
+                return cevap.status, cevap.read().decode('utf-8')
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode('utf-8', 'replace')
+
     def post(self, yol, govde, zaman_asimi=1.0):
         """(durum_kodu, cevap_metni) döner. Ağ hataları (URLError/OSError) yukarı çıkar."""
         if self.takim is None:
@@ -111,14 +127,38 @@ class HakemOturumu:
             durum, metin = self._istek(yol, govde, zaman_asimi)
         return durum, metin
 
+    def get(self, yol, zaman_asimi=0.5):
+        """GET uçları (hss_koordinatlari vb.) için post() ile aynı 401 davranışı.
+
+        Doküman madde 5'e göre GET uçları da oturum istiyor (mock varsayılan
+        olarak açık bırakıyor, MOCK_GET_OTURUM=1 ile doküman davranışına geçer).
+        """
+        if self.takim is None:
+            self.giris()
+        durum, metin = self._get_istek(yol, zaman_asimi)
+        if durum == 401:
+            self.giris()
+            durum, metin = self._get_istek(yol, zaman_asimi)
+        return durum, metin
+
 
 class TelemetriGonderici(Node):
-    def __init__(self, ns, takim, hedef, hz, gcs, mavros_icinde, kadi, sifre):
+    def __init__(self, ns, takim, hedef, hz, gcs, mavros_icinde, kadi, sifre,
+                 sadece_gonder=False, hss_hz=1.0):
         super().__init__(f'telemetri_gonderici_{takim}')
         self.ns = ns
         self.takim = takim
         self.hedef = hedef
         self.gcs = gcs.rstrip('/')
+        # SADECE GONDER: SITL'de rakipleri taklit eden gondericiler icin.
+        # Yarismada tek gonderici BIZIMKI ve sunucu cevabini (rakip listesi,
+        # HSS) sadece o yayinliyor. SITL'de 4 gondericinin hepsi yayinlarsa:
+        #   - her rakip saniyede 3 kez gelir (farkli cevaplardan, ayni konum),
+        #     puanlamanin yaklasma hizi regresyonu sahte ornekle dolar,
+        #   - BIZIM ucagimiz da (takim 2-4'un cevabinda) rakip olarak gelir.
+        # Bu bayrakla rakip gondericiler sadece POST atar, ROS'a/arayuze bir
+        # sey basmaz - gercek yarisma akisiyla birebir ayni olur.
+        self.sadece_gonder = sadece_gonder
 
         parca = urllib.parse.urlsplit(hedef)
         self.telemetri_yolu = parca.path
@@ -171,7 +211,26 @@ class TelemetriGonderici(Node):
         self.create_subscription(State, f'{o}/state', self._on_state, 10)
 
         self.create_timer(1.0 / hz, self._gonder)
-        self.get_logger().info(f'takım {takim} ({o}/...) -> {hedef}  ({hz} Hz)')
+
+        # HSS daireleri (doküman madde 11). Köprü değil BURADA yoklanıyor çünkü
+        # oturum bu süreçte: doküman GET uçlarını da oturuma bağlıyor, köprü ayrı
+        # giriş yapsa aynı takım için ikinci oturum açılırdı. Ham cevap
+        # (sunucusaati + hss_koordinat_bilgileri) olduğu gibi çıkıyor; HSS kapalıyken
+        # sunucu BOŞ liste döner, o da yayınlanır ("artık HSS yok" bilgisi).
+        # Latched: puanlama sonradan açılsa da son durumu hemen görsün.
+        self.hss_pub = None
+        if not sadece_gonder and hss_hz > 0:
+            self.hss_pub = self.create_publisher(
+                String, '/sunucu/hss',
+                QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST,
+                           reliability=ReliabilityPolicy.RELIABLE,
+                           durability=DurabilityPolicy.TRANSIENT_LOCAL))
+            self._son_hss = None
+            self.create_timer(1.0 / hss_hz, self._hss_yokla)
+
+        self.get_logger().info(
+            f'takım {takim} ({o}/...) -> {hedef}  ({hz} Hz)'
+            + ('  [SADECE GÖNDER: ROS/arayüze yayın yok]' if sadece_gonder else ''))
 
     def _on_global(self, msg):
         self.enlem = msg.latitude
@@ -250,8 +309,9 @@ class TelemetriGonderici(Node):
 
         self._basarili += 1
         rakipler = json.loads(metin).get('konumBilgileri', [])
-        self._gcs_ye_ilet(rakipler)
-        self._rosa_yayinla(rakipler)
+        if not self.sadece_gonder:
+            self._gcs_ye_ilet(rakipler)
+            self._rosa_yayinla(rakipler)
         if self._gonderilen % 5 == 1:  # spam etmesin diye her 5 göndermede bir logla
             self.get_logger().info(
                 f'[takım {self.takim}] gönderildi #{self._gonderilen} '
@@ -269,6 +329,37 @@ class TelemetriGonderici(Node):
         eşiğiyle hedefi doğal olarak düşürür.
         """
         self.rakip_pub.publish(String(data=json.dumps({'konumBilgileri': rakipler})))
+
+    def _hss_yokla(self):
+        """GET /api/hss_koordinatlari -> /sunucu/hss (ham JSON).
+
+        Sadece içerik DEĞİŞİNCE yayınlanıyor (latched topic, son durum zaten
+        duruyor). Hata telemetriyi asla etkilemesin: kısa zaman aşımı, yutulan
+        istisna. Zaman aşımı 0.5 sn çünkü bu çağrı telemetri zamanlayıcısıyla
+        aynı iş parçacığında koşuyor.
+        """
+        try:
+            durum, metin = self.oturum.get('/api/hss_koordinatlari')
+        except (OturumHatasi, OSError) as e:
+            self.get_logger().warn(f'[takım {self.takim}] HSS alınamadı: {e}',
+                                   throttle_duration_sec=10.0)
+            return
+        if durum != 200:
+            self.get_logger().warn(f'[takım {self.takim}] HSS ucu {durum} döndü: {metin[:120]}',
+                                   throttle_duration_sec=10.0)
+            return
+        try:
+            liste = json.loads(metin).get('hss_koordinat_bilgileri', [])
+        except (ValueError, AttributeError):
+            self.get_logger().warn(f'HSS cevabı çözülemedi: {metin[:120]!r}',
+                                   throttle_duration_sec=10.0)
+            return
+        anahtar = json.dumps(liste, sort_keys=True)
+        if anahtar == self._son_hss:
+            return
+        self._son_hss = anahtar
+        self.hss_pub.publish(String(data=metin))
+        self.get_logger().info(f'[takım {self.takim}] HSS güncellendi: {len(liste)} bölge')
 
     def _gcs_ye_ilet(self, rakipler):
         if not rakipler:
@@ -301,6 +392,11 @@ def main():
                      help='topic yolu /{ns}/mavros/... ise bunu ekle (varsayılan: /{ns}/...)')
     ap.add_argument('--kadi', help='giriş kullanıcı adı (varsayılan: takim<takim>)')
     ap.add_argument('--sifre', help='giriş şifresi (varsayılan: sifre<takim>)')
+    ap.add_argument('--sadece-gonder', action='store_true',
+                    help='SITL rakip taklidi: sadece POST at, rakip listesini/HSS\'yi ROS\'a '
+                         've arayüze YAYINLAMA (yarışmada sadece bizim gönderici yayınlar)')
+    ap.add_argument('--hss-hz', type=float, default=1.0,
+                    help='HSS yoklama hızı, 0 = kapalı (--sadece-gonder ile zaten kapalı)')
     args = ap.parse_args()
 
     kadi = args.kadi or f'takim{args.takim}'
@@ -308,7 +404,8 @@ def main():
 
     rclpy.init()
     node = TelemetriGonderici(args.ns, args.takim, args.hedef, args.hz, args.gcs,
-                              args.mavros_icinde, kadi, sifre)
+                              args.mavros_icinde, kadi, sifre,
+                              sadece_gonder=args.sadece_gonder, hss_hz=args.hss_hz)
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:
