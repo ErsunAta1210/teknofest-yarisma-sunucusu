@@ -5,6 +5,7 @@
 
 const crypto = require('crypto');
 const http = require('http');
+const { SentetikFilo } = require('./sentetik_rakipler');
 
 const PORT = parseInt(process.env.MOCK_PORT, 10) || 5000;
 
@@ -69,6 +70,23 @@ const sonTelemetri = new Map();   // takim_numarasi -> { veri, alinmaMs }
 // telemetrisi kabul edilmeye devam ediyor, sadece diğerlerine dönmüyor - bayat veri
 // davranışını gönderici sürecini öldürmeden sınamak için.
 const durdurulanTakimlar = new Set();
+
+// Sentetik rakipler (bkz. sentetik_rakipler.js) - 40 uçaklı ölçüm için. Varsayılan 0:
+// davranış öncekiyle birebir aynı. Açmak için:
+//     MOCK_SENTETIK=36 node mock_sunucu.js
+//     MOCK_SENTETIK=36 MOCK_SENTETIK_TOHUM=42 node mock_sunucu.js   (tekrarlanabilir senaryo)
+// Çalışırken: GET /mock/sentetik/<adet>  (0 = kapat)
+let sentetik = null;
+function sentetikKur(adet, tohum) {
+    if (sentetik) sentetik.durdur();
+    sentetik = adet > 0 ? new SentetikFilo(adet, tohum) : null;
+    console.log(`[mock] sentetik rakipler: ${sentetik ? sentetik.ozet() : 'KAPALI'}`);
+}
+{
+    const adet = parseInt(process.env.MOCK_SENTETIK, 10) || 0;
+    const tohum = process.env.MOCK_SENTETIK_TOHUM ? parseInt(process.env.MOCK_SENTETIK_TOHUM, 10) : undefined;
+    if (adet > 0) sentetikKur(adet, tohum);
+}
 
 // Hava savunma sistemi / sinyal karıştırma bölgeleri. Doküman madde 11: "Hakemlerin
 // Hava Savunma Sistemi'nin aktif olması ile ilgili duyuru yapmadığı zamanlarda
@@ -151,6 +169,15 @@ const sunucu = http.createServer((istek, cevap) => {
         else durdurulanTakimlar.delete(takim);
         console.log(`[mock] takım ${takim} konumBilgileri'nden ${durDevam[2] === 'dur' ? 'ÇIKARILDI' : 'geri eklendi'}`);
         return json(cevap, 200, { ok: true, takim, durduruldu: durdurulanTakimlar.has(takim) });
+    }
+    const sentetikUc = istek.method === 'GET' && /^\/mock\/sentetik\/(\d+)$/.exec(istek.url);
+    if (sentetikUc) {
+        sentetikKur(parseInt(sentetikUc[1], 10));
+        return json(cevap, 200, {
+            ok: true,
+            adet: sentetik ? sentetik.adet : 0,
+            takimlar: sentetik ? sentetik.ucaklar.map((u) => ({ takim: u.takim, tur: u.tur })) : [],
+        });
     }
 
     if (istek.method === 'POST' && istek.url === '/api/giris') {
@@ -261,6 +288,11 @@ const sunucu = http.createServer((istek, cevap) => {
                     zaman_farki: simdi - kayit.alinmaMs,
                 });
             }
+            if (sentetik) {
+                // Gerçek bir takım aynı numarayla telemetri basıyorsa gerçeği kazanır.
+                konumBilgileri.push(...sentetik.kayitlar(simdi, (takim) =>
+                    takim === oturumTakim || durdurulanTakimlar.has(takim) || sonTelemetri.has(takim)));
+            }
 
             return json(cevap, 200, { sunucusaati: sunucuSaati(), konumBilgileri });
         });
@@ -278,6 +310,6 @@ sunucu.listen(PORT, () => {
     console.log(`  POST /api/telemetri_gonder (oturum + en fazla 2 Hz)`);
     console.log(`  POST /api/kilitlenme_bilgisi`);
     console.log(`  POST /api/kamikaze_bilgisi`);
-    console.log(`  (test) GET /mock/hss/ac|kapat , GET /mock/takim/<no>/dur|devam`);
+    console.log(`  (test) GET /mock/hss/ac|kapat , GET /mock/takim/<no>/dur|devam , GET /mock/sentetik/<adet>`);
     console.log(`  GET uçlarında oturum: ${GET_OTURUM ? 'ZORUNLU' : 'kapalı (MOCK_GET_OTURUM=1 ile aç)'}`);
 });
