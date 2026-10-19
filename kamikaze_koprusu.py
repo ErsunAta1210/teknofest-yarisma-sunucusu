@@ -21,17 +21,17 @@ Kullanım:
     python3 kamikaze_koprusu.py
 """
 
-import json
+import argparse
 import time
-import urllib.error
-import urllib.request
 
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSDurabilityPolicy, QoSHistoryPolicy, QoSProfile, QoSReliabilityPolicy
 from std_msgs.msg import String
 
-HEDEF = 'http://127.0.0.1:5000/api/kamikaze_bilgisi'
+from telemetri_gonderici import HakemOturumu, OturumHatasi
+
+KAMIKAZE_YOLU = '/api/kamikaze_bilgisi'
 
 
 def zaman_nesnesi(epoch_s):
@@ -41,8 +41,15 @@ def zaman_nesnesi(epoch_s):
 
 
 class KamikazeKoprusu(Node):
-    def __init__(self):
+    def __init__(self, sunucu, kadi, sifre):
         super().__init__('kamikaze_koprusu')
+
+        # Giriş AÇILIŞTA yapılıyor, dalış bitince değil: paket dalış bitiminden en geç
+        # 2 sn sonra sunucuda olmalı (şartname 6.2), o pencereyi giriş isteğine harcamayalım.
+        # Sunucu henüz ayakta değilse 3 sn'de bir tekrar deneniyor.
+        self.oturum = HakemOturumu(sunucu, kadi, sifre)
+        self._giris_zamanlayici = self.create_timer(3.0, self._giris_dene)
+        self._giris_dene()
 
         self._son_durum = None
         self._dalis_baslangic_s = None
@@ -59,7 +66,7 @@ class KamikazeKoprusu(Node):
         )
         self.create_subscription(String, '/kamikaze_dive_node/qr_data', self._on_qr, qr_qos)
 
-        self.get_logger().info(f'kamikaze köprüsü hazır, dinleniyor -> {HEDEF}')
+        self.get_logger().info(f'kamikaze köprüsü hazır, dinleniyor -> {self.oturum.taban}{KAMIKAZE_YOLU}')
 
     def _on_qr(self, msg):
         self._qr_metni = msg.data
@@ -99,22 +106,40 @@ class KamikazeKoprusu(Node):
         }
         self._postala(govde)
 
-    def _postala(self, govde):
-        veri = json.dumps(govde).encode('utf-8')
-        istek = urllib.request.Request(
-            HEDEF, data=veri, headers={'Content-Type': 'application/json'}, method='POST',
-        )
+    def _giris_dene(self):
+        if self.oturum.takim is not None:
+            self._giris_zamanlayici.cancel()
+            return
         try:
-            with urllib.request.urlopen(istek, timeout=2.0) as cevap:
-                sonuc = json.loads(cevap.read().decode('utf-8'))
-                self.get_logger().info(f'mock sunucuya gönderildi: {sonuc}')
-        except urllib.error.URLError as e:
-            self.get_logger().error(f'mock sunucuya ulaşılamadı: {e}')
+            takim = self.oturum.giris()
+            self.get_logger().info(f'sunucuya giriş yapıldı: {self.oturum.kadi} -> takım {takim}')
+            self._giris_zamanlayici.cancel()
+        except (OturumHatasi, OSError) as e:
+            self.get_logger().warn(f'giriş yapılamadı, 3 sn sonra tekrar: {e}')
+
+    def _postala(self, govde):
+        try:
+            durum, metin = self.oturum.post(KAMIKAZE_YOLU, govde, zaman_asimi=2.0)
+        except (OturumHatasi, OSError) as e:
+            self.get_logger().error(f'kamikaze paketi gönderilemedi: {e}')
+            return
+        if durum == 200:
+            self.get_logger().info(f'mock sunucuya gönderildi: {metin}')
+        else:
+            self.get_logger().error(f'sunucu {durum} döndü: {metin[:200]}')
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--sunucu', default='http://127.0.0.1:5000')
+    ap.add_argument('--takim', type=int, default=1)
+    ap.add_argument('--kadi', help='varsayılan: takim<takim>')
+    ap.add_argument('--sifre', help='varsayılan: sifre<takim>')
+    args = ap.parse_args()
+
     rclpy.init()
-    node = KamikazeKoprusu()
+    node = KamikazeKoprusu(args.sunucu, args.kadi or f'takim{args.takim}',
+                           args.sifre or f'sifre{args.takim}')
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:
