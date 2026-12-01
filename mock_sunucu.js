@@ -37,7 +37,7 @@ function oturumTakimi(istek) {
 }
 
 // Doküman "oturum açmadan yapılan sorgulamalar 401" diyor - GET'ler dahil. Ama dive_node
-// QR konumunu her tetiklemede, hurturk-yki/server.js de HSS'i GİRİŞ YAPMADAN çekiyor;
+// QR konumunu her tetiklemede, yer kontrol arayüzü de HSS'i GİRİŞ YAPMADAN çekiyor;
 // GET'leri kilitlemek o ikisini kırar (dalış "hedef yok" diye reddedilir). Bu yüzden
 // varsayılan olarak 401 sadece takıma ait POST uçlarında. Tam doküman davranışı için:
 //     MOCK_GET_OTURUM=1 node mock_sunucu.js

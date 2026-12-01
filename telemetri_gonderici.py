@@ -10,7 +10,7 @@ Kullanım:
 --takim           takim_numarasi olarak gönderilecek değer
 --hedef           mock sunucunun telemetri ucu
 --hz              gönderim hızı (varsayılan 1, dokümanın izin verdiği aralık 1-2 Hz)
---gcs             hurturk-yki arayüzünün adresi, rakip konumlarını buraya iletir (bkz. aşağı)
+--gcs             yer kontrol arayüzünün adresi, rakip konumlarını buraya iletir (bkz. aşağı)
 --mavros-icinde   topic yolu /{ns}/global_position/... DEĞİL /{ns}/mavros/global_position/...
                   ise bunu ekle. Önce `ros2 topic list | grep global_position` ile kontrol et.
 --kadi/--sifre    sunucuya giriş bilgisi (doküman madde 5). Verilmezse mock sunucunun
@@ -387,7 +387,7 @@ def main():
     ap.add_argument('--takim', type=int, required=True)
     ap.add_argument('--hedef', default='http://127.0.0.1:5000/api/telemetri_gonder')
     ap.add_argument('--hz', type=float, default=1.0)
-    ap.add_argument('--gcs', default='http://127.0.0.1:3000', help='hurturk-yki arayüzünün adresi')
+    ap.add_argument('--gcs', default='http://127.0.0.1:3000', help='yer kontrol arayüzünün adresi')
     ap.add_argument('--mavros-icinde', action='store_true',
                      help='topic yolu /{ns}/mavros/... ise bunu ekle (varsayılan: /{ns}/...)')
     ap.add_argument('--kadi', help='giriş kullanıcı adı (varsayılan: takim<takim>)')
